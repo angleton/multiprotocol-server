@@ -1,0 +1,132 @@
+Server running at http://127.0.0.1:18080
+run 1/10: WebSocket, SOAP, REST, GraphQL, gRPC, FIX
+run 2/10: REST, GraphQL, FIX, SOAP, WebSocket, gRPC
+run 3/10: GraphQL, REST, SOAP, gRPC, FIX, WebSocket
+run 4/10: GraphQL, REST, FIX, WebSocket, gRPC, SOAP
+run 5/10: REST, GraphQL, FIX, gRPC, SOAP, WebSocket
+run 6/10: SOAP, REST, FIX, GraphQL, gRPC, WebSocket
+run 7/10: WebSocket, gRPC, FIX, GraphQL, REST, SOAP
+run 8/10: gRPC, WebSocket, GraphQL, REST, FIX, SOAP
+run 9/10: SOAP, REST, FIX, gRPC, GraphQL, WebSocket
+run 10/10: REST, FIX, WebSocket, GraphQL, gRPC, SOAP
+Protocol benchmark (10 runs x 10 requests each; payload 4096 bytes; workload 0% for 0 ms; affinity false; 20 warm-ups excluded)
+protocol | samples | average_us | median_us | p95_us | 95%_ci_us       | stddev_us | failures
+---------|---------|------------|-----------|--------|------------------|-----------|---------
+REST       |     100 |      135.0 |       129 |    178 |  126.8 -  143.2 |      20.9 | 0
+GraphQL    |     100 |      144.8 |       140 |    188 |  138.3 -  151.3 |      22.5 | 0
+SOAP       |     100 |      105.6 |       103 |    138 |  100.7 -  110.6 |      15.4 | 0
+gRPC       |     100 |      157.9 |       150 |    216 |  144.9 -  170.9 |      28.7 | 0
+FIX        |     100 |      292.9 |       287 |    368 |  282.9 -  302.8 |      39.2 | 0
+WebSocket  |     100 |       57.2 |        51 |     83 |   49.3 -   65.2 |      20.4 | 0
+Workload observations (one last-request snapshot per protocol per run; busy time is an estimate):
+protocol | samples | mean_duration_ms | mean_busy_percent | min_busy_percent | max_busy_percent
+REST       |      10 |              0.0 |               0.0 |              0.0 |              0.0
+GraphQL    |      10 |              0.0 |               0.0 |              0.0 |              0.0
+SOAP       |      10 |              0.0 |               0.0 |              0.0 |              0.0
+gRPC       |      10 |              0.0 |               0.0 |              0.0 |              0.0
+FIX        |      10 |              0.0 |               0.0 |              0.0 |              0.0
+WebSocket  |      10 |              0.0 |               0.0 |              0.0 |              0.0
+winner (lowest average latency with zero failures): WebSocket
+server telemetry:
+{
+  "protocols": {
+    "fix": {
+      "requests": 300,
+      "failures": 0,
+      "average_duration_us": 19.878333333333337,
+      "request_bytes": 15900,
+      "response_bytes": 8100,
+      "workload": {
+        "target_cpu_percent": 0,
+        "target_duration_ms": 0,
+        "observed_duration_ms": 0,
+        "observed_cpu_percent": 0.0,
+        "affinity_cpu": null
+      }
+    },
+    "graphql": {
+      "requests": 300,
+      "failures": 0,
+      "average_duration_us": 28.751,
+      "request_bytes": 15900,
+      "response_bytes": 10800,
+      "workload": {
+        "target_cpu_percent": 0,
+        "target_duration_ms": 0,
+        "observed_duration_ms": 0,
+        "observed_cpu_percent": 0.0,
+        "affinity_cpu": null
+      }
+    },
+    "grpc": {
+      "requests": 300,
+      "failures": 0,
+      "average_duration_us": 2.201333333333334,
+      "request_bytes": 1230900,
+      "response_bytes": 3600,
+      "workload": {
+        "target_cpu_percent": 0,
+        "target_duration_ms": 0,
+        "observed_duration_ms": 0,
+        "observed_cpu_percent": 0.0,
+        "affinity_cpu": null
+      }
+    },
+    "health": {
+      "requests": 1,
+      "failures": 0,
+      "average_duration_us": 0.0,
+      "request_bytes": 0,
+      "response_bytes": 2,
+      "workload": {
+        "target_cpu_percent": 0,
+        "target_duration_ms": 0,
+        "observed_duration_ms": 0,
+        "observed_cpu_percent": 0.0,
+        "affinity_cpu": null
+      }
+    },
+    "rest": {
+      "requests": 300,
+      "failures": 0,
+      "average_duration_us": 1.2393333333333332,
+      "request_bytes": 1228800,
+      "response_bytes": 3600,
+      "workload": {
+        "target_cpu_percent": 0,
+        "target_duration_ms": 0,
+        "observed_duration_ms": 0,
+        "observed_cpu_percent": 0.0,
+        "affinity_cpu": null
+      }
+    },
+    "soap": {
+      "requests": 300,
+      "failures": 0,
+      "average_duration_us": 3.919666666666666,
+      "request_bytes": 1275300,
+      "response_bytes": 69600,
+      "workload": {
+        "target_cpu_percent": 0,
+        "target_duration_ms": 0,
+        "observed_duration_ms": 0,
+        "observed_cpu_percent": 0.0,
+        "affinity_cpu": null
+      }
+    },
+    "websocket": {
+      "requests": 300,
+      "failures": 0,
+      "average_duration_us": 13.852333333333334,
+      "request_bytes": 1228800,
+      "response_bytes": 5100,
+      "workload": {
+        "target_cpu_percent": 0,
+        "target_duration_ms": 0,
+        "observed_duration_ms": 0,
+        "observed_cpu_percent": 0.0,
+        "affinity_cpu": null
+      }
+    }
+  }
+}

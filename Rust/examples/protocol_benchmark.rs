@@ -3,7 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bdd_rust_multiprotocol_server::hello::{hello_client::HelloClient, HelloRequest};
+use bdd_rust_multiprotocol_server::{
+    hello::{hello_client::HelloClient, HelloRequest},
+    workload::MAX_WORKLOAD_DURATION,
+};
 use rand::{seq::SliceRandom, SeedableRng};
 use reqwest::Client;
 use tokio::{
@@ -26,11 +29,28 @@ const DEFAULT_PAYLOAD_BYTES: usize = 4_096;
 const DEFAULT_CPU_PERCENT: u8 = 0;
 const DEFAULT_DURATION_MS: u64 = 0;
 
+#[derive(Clone, Copy)]
+struct Workload {
+    cpu_percent: u8,
+    duration_ms: u64,
+    affinity: bool,
+}
+
+impl Workload {
+    fn http(self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request
+            .header("x-workload-cpu-percent", self.cpu_percent.to_string())
+            .header("x-workload-duration-ms", self.duration_ms.to_string())
+            .header("x-workload-affinity", self.affinity.to_string())
+    }
+}
+
 #[derive(Default)]
 struct Stats {
     samples_us: Vec<u128>,
     run_averages_us: Vec<f64>,
     failures: usize,
+    workload_observations: Vec<(f64, f64)>,
 }
 
 impl Stats {
@@ -48,6 +68,8 @@ impl Stats {
         }
         self.samples_us.append(&mut other.samples_us);
         self.failures += other.failures;
+        self.workload_observations
+            .append(&mut other.workload_observations);
     }
 
     fn average(&self) -> f64 {
@@ -122,6 +144,23 @@ async fn main() {
         .nth(5)
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(DEFAULT_DURATION_MS);
+    let affinity = env::args()
+        .nth(6)
+        .map(|value| {
+            value
+                .parse::<bool>()
+                .expect("affinity must be true or false")
+        })
+        .unwrap_or(false);
+    assert!(
+        cpu_percent <= 100,
+        "CPU percentage must be between 0 and 100"
+    );
+    let workload = Workload {
+        cpu_percent,
+        duration_ms,
+        affinity,
+    };
     let payload = generate_payload(payload_size);
     let soap_request = soap_request(&payload);
     let server_address = "127.0.0.1:18080".parse().unwrap();
@@ -148,24 +187,31 @@ async fn main() {
         println!("run {}/{}: {}", run + 1, runs, order.join(", "));
 
         for protocol in order {
-            let stats = match protocol {
-                "REST" => {
-                    benchmark_rest(&client, iterations, &payload, cpu_percent, duration_ms).await
-                }
-                "GraphQL" => {
-                    benchmark_graphql(&client, iterations, &payload, cpu_percent, duration_ms).await
-                }
-                "SOAP" => {
-                    benchmark_soap(&client, iterations, &soap_request, cpu_percent, duration_ms)
-                        .await
-                }
-                "gRPC" => benchmark_grpc(iterations, &payload, cpu_percent, duration_ms).await,
-                "FIX" => benchmark_fix(iterations, cpu_percent, duration_ms).await,
-                "WebSocket" => {
-                    benchmark_websocket(iterations, &payload, cpu_percent, duration_ms).await
-                }
+            let mut stats = match protocol {
+                "REST" => benchmark_rest(&client, iterations, &payload, workload).await,
+                "GraphQL" => benchmark_graphql(&client, iterations, &payload, workload).await,
+                "SOAP" => benchmark_soap(&client, iterations, &soap_request, workload).await,
+                "gRPC" => benchmark_grpc(iterations, &payload, workload).await,
+                "FIX" => benchmark_fix(iterations, workload).await,
+                "WebSocket" => benchmark_websocket(iterations, &payload, workload).await,
                 _ => unreachable!(),
             };
+            if stats.failures == 0 && !stats.samples_us.is_empty() {
+                let telemetry: serde_json::Value = client
+                    .get(format!("{HTTP_BASE}/telemetry"))
+                    .send()
+                    .await
+                    .expect("failed to retrieve workload observation")
+                    .error_for_status()
+                    .expect("workload observation request failed")
+                    .json()
+                    .await
+                    .expect("failed to decode workload observation");
+                stats.workload_observations.push(
+                    workload_observation(&telemetry, protocol, workload)
+                        .expect("workload observation does not match request"),
+                );
+            }
             results
                 .iter_mut()
                 .find(|(name, _)| *name == protocol)
@@ -175,7 +221,7 @@ async fn main() {
         }
     }
 
-    println!("Protocol benchmark ({runs} runs x {iterations} requests each; payload {payload_size} bytes; workload {cpu_percent}% for {duration_ms} ms; {WARMUP_REQUESTS} warm-ups excluded)");
+    println!("Protocol benchmark ({runs} runs x {iterations} requests each; payload {payload_size} bytes; workload {cpu_percent}% for {duration_ms} ms; affinity {affinity}; {WARMUP_REQUESTS} warm-ups excluded)");
     println!("protocol | samples | average_us | median_us | p95_us | 95%_ci_us       | stddev_us | failures");
     println!("---------|---------|------------|-----------|--------|------------------|-----------|---------");
     for (protocol, stats) in &results {
@@ -191,6 +237,32 @@ async fn main() {
             stats.standard_deviation(),
             stats.failures
         );
+    }
+
+    println!("Workload observations (one last-request snapshot per protocol per run; busy time is an estimate):");
+    println!("protocol | samples | mean_duration_ms | mean_busy_percent | min_busy_percent | max_busy_percent");
+    for (protocol, stats) in &results {
+        let observations = &stats.workload_observations;
+        if observations.is_empty() {
+            println!("{protocol:10} | 0 | unavailable");
+            continue;
+        }
+        let count = observations.len() as f64;
+        let mean_duration = observations
+            .iter()
+            .map(|(duration, _)| duration)
+            .sum::<f64>()
+            / count;
+        let mean_busy = observations.iter().map(|(_, busy)| busy).sum::<f64>() / count;
+        let min_busy = observations
+            .iter()
+            .map(|(_, busy)| *busy)
+            .fold(f64::INFINITY, f64::min);
+        let max_busy = observations
+            .iter()
+            .map(|(_, busy)| *busy)
+            .fold(f64::NEG_INFINITY, f64::max);
+        println!("{protocol:10} | {:7} | {mean_duration:16.1} | {mean_busy:17.1} | {min_busy:16.1} | {max_busy:16.1}", observations.len());
     }
 
     let winner = results
@@ -211,6 +283,30 @@ async fn main() {
         .expect("failed to decode telemetry");
     println!("server telemetry:");
     println!("{}", serde_json::to_string_pretty(&telemetry).unwrap());
+}
+
+fn workload_observation(
+    telemetry: &serde_json::Value,
+    protocol: &str,
+    workload: Workload,
+) -> Result<(f64, f64), String> {
+    let snapshot = &telemetry["protocols"][protocol.to_ascii_lowercase()]["workload"];
+    let duration_ms = workload
+        .duration_ms
+        .min(MAX_WORKLOAD_DURATION.as_millis() as u64);
+    if snapshot["target_cpu_percent"].as_u64() != Some(u64::from(workload.cpu_percent))
+        || snapshot["target_duration_ms"].as_u64() != Some(duration_ms)
+        || snapshot["affinity_cpu"].is_number() != workload.affinity
+    {
+        return Err(format!("{protocol}: {snapshot}"));
+    }
+    let duration = snapshot["observed_duration_ms"]
+        .as_f64()
+        .ok_or_else(|| format!("{protocol}: missing observed duration"))?;
+    let busy = snapshot["observed_cpu_percent"]
+        .as_f64()
+        .ok_or_else(|| format!("{protocol}: missing observed busy percentage"))?;
+    Ok((duration, busy))
 }
 
 fn generate_payload(size: usize) -> String {
@@ -246,26 +342,27 @@ async fn benchmark_rest(
     client: &Client,
     iterations: usize,
     payload: &str,
-    cpu_percent: u8,
-    duration_ms: u64,
+    workload: Workload,
 ) -> Stats {
     let mut stats = Stats::default();
     for _ in 0..WARMUP_REQUESTS {
-        let _ = client
-            .get(format!("{HTTP_BASE}/hello"))
-            .query(&[("payload", payload)])
-            .header("x-workload-cpu-percent", cpu_percent.to_string())
-            .header("x-workload-duration-ms", duration_ms.to_string())
+        let _ = workload
+            .http(
+                client
+                    .get(format!("{HTTP_BASE}/hello"))
+                    .query(&[("payload", payload)]),
+            )
             .send()
             .await;
     }
     for _ in 0..iterations {
         let started = Instant::now();
-        let success = match client
-            .get(format!("{HTTP_BASE}/hello"))
-            .query(&[("payload", payload)])
-            .header("x-workload-cpu-percent", cpu_percent.to_string())
-            .header("x-workload-duration-ms", duration_ms.to_string())
+        let success = match workload
+            .http(
+                client
+                    .get(format!("{HTTP_BASE}/hello"))
+                    .query(&[("payload", payload)]),
+            )
             .send()
             .await
         {
@@ -285,8 +382,7 @@ async fn benchmark_graphql(
     client: &Client,
     iterations: usize,
     payload: &str,
-    cpu_percent: u8,
-    duration_ms: u64,
+    workload: Workload,
 ) -> Stats {
     let mut stats = Stats::default();
     let request = serde_json::json!({
@@ -294,21 +390,15 @@ async fn benchmark_graphql(
         "variables": {"payload": payload}
     });
     for _ in 0..WARMUP_REQUESTS {
-        let _ = client
-            .post(format!("{HTTP_BASE}/graphql"))
-            .json(&request)
-            .header("x-workload-cpu-percent", cpu_percent.to_string())
-            .header("x-workload-duration-ms", duration_ms.to_string())
+        let _ = workload
+            .http(client.post(format!("{HTTP_BASE}/graphql")).json(&request))
             .send()
             .await;
     }
     for _ in 0..iterations {
         let started = Instant::now();
-        let success = match client
-            .post(format!("{HTTP_BASE}/graphql"))
-            .json(&request)
-            .header("x-workload-cpu-percent", cpu_percent.to_string())
-            .header("x-workload-duration-ms", duration_ms.to_string())
+        let success = match workload
+            .http(client.post(format!("{HTTP_BASE}/graphql")).json(&request))
             .send()
             .await
         {
@@ -328,28 +418,29 @@ async fn benchmark_soap(
     client: &Client,
     iterations: usize,
     request: &str,
-    cpu_percent: u8,
-    duration_ms: u64,
+    workload: Workload,
 ) -> Stats {
     let mut stats = Stats::default();
     for _ in 0..WARMUP_REQUESTS {
-        let _ = client
-            .post(format!("{HTTP_BASE}/soap"))
-            .header("content-type", "text/xml")
-            .header("x-workload-cpu-percent", cpu_percent.to_string())
-            .header("x-workload-duration-ms", duration_ms.to_string())
-            .body(request.to_owned())
+        let _ = workload
+            .http(
+                client
+                    .post(format!("{HTTP_BASE}/soap"))
+                    .header("content-type", "text/xml")
+                    .body(request.to_owned()),
+            )
             .send()
             .await;
     }
     for _ in 0..iterations {
         let started = Instant::now();
-        let success = match client
-            .post(format!("{HTTP_BASE}/soap"))
-            .header("content-type", "text/xml")
-            .header("x-workload-cpu-percent", cpu_percent.to_string())
-            .header("x-workload-duration-ms", duration_ms.to_string())
-            .body(request.to_owned())
+        let success = match workload
+            .http(
+                client
+                    .post(format!("{HTTP_BASE}/soap"))
+                    .header("content-type", "text/xml")
+                    .body(request.to_owned()),
+            )
             .send()
             .await
         {
@@ -365,35 +456,20 @@ async fn benchmark_soap(
     stats
 }
 
-async fn benchmark_grpc(
-    iterations: usize,
-    payload: &str,
-    cpu_percent: u8,
-    duration_ms: u64,
-) -> Stats {
+async fn benchmark_grpc(iterations: usize, payload: &str, workload: Workload) -> Stats {
     let mut client = HelloClient::connect(GRPC_ENDPOINT)
         .await
         .expect("failed to connect to gRPC server");
     for _ in 0..WARMUP_REQUESTS {
         let _ = client
-            .say_hello(workload_grpc_request(
-                "warmup",
-                payload,
-                cpu_percent,
-                duration_ms,
-            ))
+            .say_hello(workload_grpc_request("warmup", payload, workload))
             .await;
     }
     let mut stats = Stats::default();
     for _ in 0..iterations {
         let started = Instant::now();
         let success = client
-            .say_hello(workload_grpc_request(
-                "benchmark",
-                payload,
-                cpu_percent,
-                duration_ms,
-            ))
+            .say_hello(workload_grpc_request("benchmark", payload, workload))
             .await
             .map(|response| response.into_inner().message == "gRPC message")
             .unwrap_or(false);
@@ -405,8 +481,7 @@ async fn benchmark_grpc(
 fn workload_grpc_request(
     name: &str,
     payload: &str,
-    cpu_percent: u8,
-    duration_ms: u64,
+    workload: Workload,
 ) -> tonic::Request<HelloRequest> {
     let mut request = tonic::Request::new(HelloRequest {
         name: name.to_string(),
@@ -414,17 +489,21 @@ fn workload_grpc_request(
     });
     request.metadata_mut().insert(
         "x-workload-cpu-percent",
-        cpu_percent.to_string().parse().unwrap(),
+        workload.cpu_percent.to_string().parse().unwrap(),
     );
     request.metadata_mut().insert(
         "x-workload-duration-ms",
-        duration_ms.to_string().parse().unwrap(),
+        workload.duration_ms.to_string().parse().unwrap(),
+    );
+    request.metadata_mut().insert(
+        "x-workload-affinity",
+        workload.affinity.to_string().parse().unwrap(),
     );
     request
 }
 
-async fn benchmark_fix(iterations: usize, cpu_percent: u8, duration_ms: u64) -> Stats {
-    let heartbeat = fix_heartbeat(cpu_percent, duration_ms);
+async fn benchmark_fix(iterations: usize, workload: Workload) -> Stats {
+    let heartbeat = fix_heartbeat(workload);
     let mut stats = Stats::default();
     for _ in 0..WARMUP_REQUESTS {
         let _ = fix_request(&heartbeat).await;
@@ -437,9 +516,15 @@ async fn benchmark_fix(iterations: usize, cpu_percent: u8, duration_ms: u64) -> 
     stats
 }
 
-fn fix_heartbeat(cpu_percent: u8, duration_ms: u64) -> Vec<u8> {
-    format!("8=FIX.4.4\x019=17\x0135=0\x019000={cpu_percent}\x019001={duration_ms}\x0110=000\x01\n")
-        .into_bytes()
+fn fix_heartbeat(workload: Workload) -> Vec<u8> {
+    let body = format!(
+        "35=0\x019000={}\x019001={}\x019002={}\x01",
+        workload.cpu_percent, workload.duration_ms, workload.affinity
+    );
+    let mut message = format!("8=FIX.4.4\x019={}\x01{body}", body.len()).into_bytes();
+    let checksum = message.iter().map(|byte| u32::from(*byte)).sum::<u32>() % 256;
+    message.extend_from_slice(format!("10={checksum:03}\x01\n").as_bytes());
+    message
 }
 
 async fn fix_request(request: &[u8]) -> bool {
@@ -455,21 +540,8 @@ async fn fix_request(request: &[u8]) -> bool {
         && response.windows(4).any(|field| field == b"35=0")
 }
 
-async fn benchmark_websocket(
-    iterations: usize,
-    payload: &str,
-    cpu_percent: u8,
-    duration_ms: u64,
-) -> Stats {
-    let mut request = WEBSOCKET_ENDPOINT.into_client_request().unwrap();
-    request.headers_mut().insert(
-        "x-workload-cpu-percent",
-        cpu_percent.to_string().parse().unwrap(),
-    );
-    request.headers_mut().insert(
-        "x-workload-duration-ms",
-        duration_ms.to_string().parse().unwrap(),
-    );
+async fn benchmark_websocket(iterations: usize, payload: &str, workload: Workload) -> Stats {
+    let request = workload_websocket_request(workload);
     let (mut socket, _) = match connect_async(request).await {
         Ok(connection) => connection,
         Err(error) => {
@@ -493,6 +565,25 @@ async fn benchmark_websocket(
     stats
 }
 
+fn workload_websocket_request(
+    workload: Workload,
+) -> tokio_tungstenite::tungstenite::http::Request<()> {
+    let mut request = WEBSOCKET_ENDPOINT.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "x-workload-cpu-percent",
+        workload.cpu_percent.to_string().parse().unwrap(),
+    );
+    request.headers_mut().insert(
+        "x-workload-duration-ms",
+        workload.duration_ms.to_string().parse().unwrap(),
+    );
+    request.headers_mut().insert(
+        "x-workload-affinity",
+        workload.affinity.to_string().parse().unwrap(),
+    );
+    request
+}
+
 async fn websocket_request(
     socket: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -512,4 +603,88 @@ async fn websocket_request(
         socket.next().await,
         Some(Ok(Message::Text(response))) if response == "WebSocket message"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn workload_settings_reach_each_transport() {
+        for affinity in [false, true] {
+            let workload = Workload {
+                cpu_percent: 30,
+                duration_ms: 20,
+                affinity,
+            };
+            let expected = affinity.to_string();
+            let http = workload.http(Client::new().get(HTTP_BASE)).build().unwrap();
+            assert_eq!(http.headers()["x-workload-cpu-percent"], "30");
+            assert_eq!(http.headers()["x-workload-duration-ms"], "20");
+            assert_eq!(http.headers()["x-workload-affinity"], expected.as_str());
+
+            let grpc = workload_grpc_request("test", "payload", workload);
+            assert_eq!(grpc.metadata().get("x-workload-cpu-percent").unwrap(), "30");
+            assert_eq!(grpc.metadata().get("x-workload-duration-ms").unwrap(), "20");
+            assert_eq!(
+                grpc.metadata().get("x-workload-affinity").unwrap(),
+                expected.as_str()
+            );
+
+            let websocket = workload_websocket_request(workload);
+            assert_eq!(websocket.headers()["x-workload-cpu-percent"], "30");
+            assert_eq!(websocket.headers()["x-workload-duration-ms"], "20");
+            assert_eq!(
+                websocket.headers()["x-workload-affinity"],
+                expected.as_str()
+            );
+
+            let fix = fix_heartbeat(workload);
+            let text = std::str::from_utf8(&fix).unwrap();
+            assert!(text.contains(&format!("9000=30\x019001=20\x019002={expected}\x01")));
+            let body_start = text.find("35=0\x01").unwrap();
+            let checksum_start = text.find("10=").unwrap();
+            assert!(text.starts_with(&format!(
+                "8=FIX.4.4\x019={}\x01",
+                checksum_start - body_start
+            )));
+            let checksum: u32 = text[checksum_start + 3..checksum_start + 6]
+                .parse()
+                .unwrap();
+            assert_eq!(
+                checksum,
+                fix[..checksum_start]
+                    .iter()
+                    .map(|byte| u32::from(*byte))
+                    .sum::<u32>()
+                    % 256
+            );
+        }
+    }
+
+    #[test]
+    fn observation_requires_requested_workload_and_affinity() {
+        let workload = Workload {
+            cpu_percent: 30,
+            duration_ms: 20,
+            affinity: true,
+        };
+        let mut telemetry = serde_json::json!({
+            "protocols": { "grpc": { "workload": {
+                "target_cpu_percent": 30,
+                "target_duration_ms": 20,
+                "observed_duration_ms": 31,
+                "observed_cpu_percent": 19.5,
+                "affinity_cpu": 0
+            } } }
+        });
+        assert_eq!(
+            workload_observation(&telemetry, "gRPC", workload).unwrap(),
+            (31.0, 19.5)
+        );
+        telemetry["protocols"]["grpc"]["workload"]["affinity_cpu"] = serde_json::Value::Null;
+        assert!(workload_observation(&telemetry, "gRPC", workload).is_err());
+        telemetry["protocols"]["grpc"]["workload"]["target_duration_ms"] = 0.into();
+        assert!(workload_observation(&telemetry, "gRPC", workload).is_err());
+    }
 }

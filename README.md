@@ -22,5 +22,8 @@ cargo run
 ## Usage
 Once the server is running, it will listen for incoming FIX protocol messages. Clients can connect to the server and send messages according to the FIX protocol specifications. The server will respond to heartbeat messages and reject unsupported messages.
 
+## Performance comparisons
+See the [benchmark results and reproduction guide](Rust/benchmarks/README.md).
+
 ## Contributing
 Contributions are welcome! Please feel free to submit issues or pull requests for enhancements or bug fixes.

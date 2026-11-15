@@ -24,22 +24,27 @@ impl hello::hello_server::Hello for GrpcHello {
         request: Request<hello::HelloRequest>,
     ) -> Result<Response<hello::HelloReply>, Status> {
         let started = std::time::Instant::now();
-        if let (Some(cpu), Some(duration)) = (
-            request
-                .metadata()
-                .get("x-workload-cpu-percent")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse().ok()),
-            request
-                .metadata()
-                .get("x-workload-duration-ms")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse().ok()),
-        ) {
-            if let Some((cpu, duration)) = crate::workload::from_values(cpu, duration) {
-                self.telemetry
-                    .record_workload(crate::workload::run(cpu, duration).await);
-            }
+        let metadata = request.metadata();
+        let get = |name| {
+            metadata
+                .get(name)
+                .map(|value| {
+                    value
+                        .to_str()
+                        .map_err(|_| format!("invalid {name} metadata"))
+                })
+                .transpose()
+        };
+        let workload = crate::workload::from_values(
+            get("x-workload-cpu-percent").map_err(Status::invalid_argument)?,
+            get("x-workload-duration-ms").map_err(Status::invalid_argument)?,
+            get(crate::workload::AFFINITY_HEADER).map_err(Status::invalid_argument)?,
+        )
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        if let Some(workload) = workload {
+            crate::workload::run(workload, &self.telemetry)
+                .await
+                .map_err(|error| Status::internal(error.to_string()))?;
         }
         let request = request.into_inner();
         let response_message = protocol_response("gRPC");

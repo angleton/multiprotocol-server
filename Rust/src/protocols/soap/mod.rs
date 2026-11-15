@@ -14,7 +14,9 @@ pub(crate) async fn handler(
     body: Bytes,
 ) -> impl IntoResponse {
     let started = std::time::Instant::now();
-    crate::workload::run_from_headers(&headers, &state.telemetry).await;
+    if let Err(error) = crate::workload::run_from_headers(&headers, &state.telemetry).await {
+        return (error.http_status(), error.to_string()).into_response();
+    }
     let Some(_payload) = ping_payload(&body) else {
         state
             .telemetry

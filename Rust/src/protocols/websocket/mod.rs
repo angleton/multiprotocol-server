@@ -4,7 +4,7 @@ use axum::{
         State,
     },
     http::HeaderMap,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 
 use crate::{protocols::protocol_response, AppState, Telemetry};
@@ -14,11 +14,19 @@ pub(crate) async fn handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    let workload = crate::workload::from_headers(&headers);
-    ws.on_upgrade(move |socket| handle_socket(socket, state.telemetry, workload))
+    match crate::workload::from_headers(&headers) {
+        Ok(workload) => {
+            ws.on_upgrade(move |socket| handle_socket(socket, state.telemetry, workload))
+        }
+        Err(error) => (error.http_status(), error.to_string()).into_response(),
+    }
 }
 
-async fn handle_socket(mut socket: WebSocket, telemetry: Telemetry, workload: Option<(u8, u64)>) {
+async fn handle_socket(
+    mut socket: WebSocket,
+    telemetry: Telemetry,
+    workload: Option<crate::workload::WorkloadRequest>,
+) {
     while let Some(result) = socket.recv().await {
         let message = match result {
             Ok(message) => message,
@@ -31,8 +39,27 @@ async fn handle_socket(mut socket: WebSocket, telemetry: Telemetry, workload: Op
         let started = std::time::Instant::now();
         match message {
             Message::Text(request) => {
-                if let Some((cpu_percent, duration_ms)) = workload {
-                    telemetry.record_workload(crate::workload::run(cpu_percent, duration_ms).await);
+                if let Some(workload) = workload {
+                    if let Err(error) = crate::workload::run(workload, &telemetry).await {
+                        tracing::error!("WebSocket workload failed: {error}");
+                        telemetry.record(
+                            "websocket",
+                            false,
+                            started.elapsed(),
+                            request.len() as u64,
+                            0,
+                        );
+                        if let Err(send_error) = socket
+                            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                                code: axum::extract::ws::close_code::ERROR,
+                                reason: "workload failed".into(),
+                            })))
+                            .await
+                        {
+                            tracing::error!("WebSocket close failed: {send_error}");
+                        }
+                        break;
+                    }
                 }
                 let response = protocol_response("WebSocket");
                 let request_bytes = request.len() as u64;

@@ -33,15 +33,22 @@ async fn handle_connection(stream: TcpStream, telemetry: Telemetry) -> io::Resul
     reader.read_until(b'\n', &mut request).await?;
 
     let started = std::time::Instant::now();
-    if let Some((cpu, duration)) = workload_fields(&request) {
-        telemetry.record_workload(crate::workload::run(cpu, duration).await);
+    let workload_result = match workload_fields(&request) {
+        Ok(Some(workload)) => crate::workload::run(workload, &telemetry).await,
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &workload_result {
+        tracing::error!("FIX workload failed: {error}");
     }
-    let response = if is_heartbeat(&request) {
+    let success = workload_result.is_ok() && is_heartbeat(&request);
+    let response = if workload_result.is_err() {
+        build_message(b"35=3\x0158=Invalid or failed workload\x01")
+    } else if success {
         heartbeat_message()
     } else {
         reject_message()
     };
-    let success = is_heartbeat(&request);
 
     writer.write_all(&response).await?;
     telemetry.record(
@@ -54,17 +61,28 @@ async fn handle_connection(stream: TcpStream, telemetry: Telemetry) -> io::Resul
     Ok(())
 }
 
-fn workload_fields(message: &[u8]) -> Option<(u8, u64)> {
+fn workload_fields(
+    message: &[u8],
+) -> Result<Option<crate::workload::WorkloadRequest>, crate::workload::RequestError> {
     let mut cpu = None;
     let mut duration = None;
+    let mut affinity = None;
     for field in message.split(|byte| *byte == 1 || *byte == b'\n') {
         if let Some(value) = field.strip_prefix(b"9000=") {
-            cpu = std::str::from_utf8(value).ok()?.parse().ok();
+            cpu = Some(std::str::from_utf8(value).map_err(|_| {
+                crate::workload::RequestError::Invalid("invalid FIX CPU value".into())
+            })?);
         } else if let Some(value) = field.strip_prefix(b"9001=") {
-            duration = std::str::from_utf8(value).ok()?.parse().ok();
+            duration = Some(std::str::from_utf8(value).map_err(|_| {
+                crate::workload::RequestError::Invalid("invalid FIX duration".into())
+            })?);
+        } else if let Some(value) = field.strip_prefix(b"9002=") {
+            affinity = Some(std::str::from_utf8(value).map_err(|_| {
+                crate::workload::RequestError::Invalid("invalid FIX affinity".into())
+            })?);
         }
     }
-    crate::workload::from_values(cpu?, duration?)
+    crate::workload::from_values(cpu, duration, affinity)
 }
 
 fn is_heartbeat(message: &[u8]) -> bool {

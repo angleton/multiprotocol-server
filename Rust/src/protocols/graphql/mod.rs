@@ -1,6 +1,10 @@
 use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
-use axum::{extract::State, http::HeaderMap};
+use axum::{
+    extract::State,
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
 
 use crate::{protocols::protocol_response, AppState};
 
@@ -23,9 +27,11 @@ pub(crate) async fn handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     request: GraphQLRequest,
-) -> GraphQLResponse {
+) -> Response {
     let started = std::time::Instant::now();
-    crate::workload::run_from_headers(&headers, &state.telemetry).await;
+    if let Err(error) = crate::workload::run_from_headers(&headers, &state.telemetry).await {
+        return (error.http_status(), error.to_string()).into_response();
+    }
     let request = request.into_inner().data(started);
     let request_bytes = request.query.len() as u64;
     let response = state.schema.execute(request).await;
@@ -37,5 +43,5 @@ pub(crate) async fn handler(
         request_bytes,
         response_bytes,
     );
-    response.into()
+    GraphQLResponse::from(response).into_response()
 }

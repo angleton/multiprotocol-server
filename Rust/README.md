@@ -151,7 +151,7 @@ The feature files describe the expected behavior:
 
 Each scenario starts the server, sends a real request, and asserts the response. The gRPC scenario also proves that the generated protobuf client and server agree on the service definition.
 
-The BDD runners use standard `#[tokio::test]` functions and the normal Cargo test harness, so Rust Analyzer can discover them in VS Code's Testing view. The discovered test names include `health_feature`, `rest_get_feature`, `graphql_query_feature`, `soap_acknowledgement_feature`, `grpc_hello_feature`, `fix_heartbeat_feature`, `websocket_message_feature`, and `controlled_workload_feature`. The controlled-workload scenario is intentionally red until all protocol handlers accept and report the same workload contract. Run an individual discovered test with the matching Cargo target, for example:
+The BDD runners use standard `#[tokio::test]` functions and the normal Cargo test harness, so Rust Analyzer can discover them in VS Code's Testing view. The discovered test names include `health_feature`, `rest_get_feature`, `graphql_query_feature`, `soap_acknowledgement_feature`, `grpc_hello_feature`, `fix_heartbeat_feature`, `websocket_message_feature`, and `controlled_workload_feature`. Run an individual discovered test with the matching Cargo target, for example:
 
 ```bash
 cargo test --test fix_heartbeat_steps
@@ -224,9 +224,47 @@ Requests can request a controlled comparison workload with the headers
 `x-workload-cpu-percent` and `x-workload-duration-ms`. HTTP protocols and the
 WebSocket upgrade use these headers; gRPC uses the same names as metadata; FIX
 uses tags `9000` (CPU percent) and `9001` (duration in milliseconds). The
-server applies an approximate duty cycle and reports the requested and observed
-values in telemetry. This is intended to equalize application work, not to
-provide an exact operating-system CPU reservation.
+optional `x-workload-affinity` header or gRPC metadata accepts `true` or
+`false`; FIX uses tag `9002` with the same values. When omitted, affinity
+defaults to `false`. With `true`, each workload runs on a dedicated thread
+pinned to the first available logical CPU, leaving Tokio's shared workers
+unpinned. If affinity cannot be applied, the request fails rather than silently
+running without it. For WebSocket, the option is supplied on the upgrade and
+applies to each text message; a workload failure closes the connection.
+Invalid workload controls are rejected. Enforced affinity is supported on
+Windows, Linux, Android, FreeBSD, and NetBSD. On macOS and other unsupported
+platforms, requesting it returns an error; macOS affinity tags are only hints.
+
+For example, request 30% of one logical CPU for two seconds with affinity:
+
+```bash
+curl http://127.0.0.1:8080/hello \
+  -H "x-workload-cpu-percent: 30" \
+  -H "x-workload-duration-ms: 2000" \
+  -H "x-workload-affinity: true"
+```
+
+The server applies an approximate duty cycle on one logical CPU and reports the
+requested and observed values in telemetry. The observed percentage estimates
+busy wall time, not operating-system CPU time. Scheduling and contention affect
+accuracy; this is not an operating-system CPU reservation. Durations above ten
+minutes are capped at ten minutes; the shared `MAX_WORKLOAD_DURATION` constant
+in `src/workload.rs` controls this limit. The `affinity_cpu` telemetry field
+contains the selected logical CPU when affinity is enabled, or `null` otherwise.
+
+All protocols use the same public Rust API, which accepts a `Duration`, rejects
+percentages above 100, and caps longer durations:
+
+```rust
+use std::time::Duration;
+use bdd_rust_multiprotocol_server::workload::simulate_cpu_load;
+
+let result = simulate_cpu_load(30, Duration::from_secs(120), true).await?;
+```
+
+Without affinity, the simulation briefly occupies a Tokio worker while
+generating CPU work. With affinity, it uses a dedicated thread. Multiple
+simultaneous workloads may contend for the same selected CPU.
 
 OpenTelemetry metrics are emitted for requests, failures, request duration, and
 request/response bytes. OTLP export is opt-in so local runs and tests do not

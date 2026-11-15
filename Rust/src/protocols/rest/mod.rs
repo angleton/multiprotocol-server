@@ -1,7 +1,7 @@
 use crate::{protocols::protocol_response, AppState};
 use axum::{
     extract::{Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
 
@@ -14,9 +14,11 @@ pub(crate) async fn hello_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<PayloadQuery>,
-) -> String {
+) -> Result<String, (StatusCode, String)> {
     let started = std::time::Instant::now();
-    crate::workload::run_from_headers(&headers, &state.telemetry).await;
+    crate::workload::run_from_headers(&headers, &state.telemetry)
+        .await
+        .map_err(|error| (error.http_status(), error.to_string()))?;
     let payload = query.payload.unwrap_or_default();
     let response = protocol_response("REST");
     state.telemetry.record(
@@ -26,5 +28,5 @@ pub(crate) async fn hello_handler(
         payload.len() as u64,
         response.len() as u64,
     );
-    response
+    Ok(response)
 }

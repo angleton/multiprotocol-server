@@ -82,6 +82,34 @@ curl http://127.0.0.1:8080/telemetry
 
 The gRPC contract is in [proto/hello.proto](proto/hello.proto). The generated client is used by the BDD test, so `cargo test` verifies the RPC without requiring a separate client tool. FIX uses the SOH byte (`0x01`) between fields and a newline to delimit this initial example's messages.
 
+## JavaScript REST client
+
+The dependency-free [JavaScript client](../JavaScript/rest-client.js) uses Node.js
+18 or newer to call `GET /health`, `GET /hello` (with an optional payload), and
+`GET /telemetry`. Start the Rust server with `cargo run` from the `Rust` directory,
+then run the client from the repository root in another terminal:
+
+```powershell
+node .\JavaScript\run-rest.js
+```
+
+The example checks the health and hello responses and prints the telemetry JSON.
+Set `REST_BASE_URL` to use a different server address and `REST_PAYLOAD` to change
+the hello payload. HTTP errors, connection errors, or unexpected responses make
+the command fail. For example:
+
+```powershell
+$env:REST_BASE_URL = "http://127.0.0.1:8080"
+$env:REST_PAYLOAD = "debug"
+node .\JavaScript\run-rest.js
+```
+
+Run the client tests without starting the Rust server:
+
+```powershell
+node --test .\JavaScript\rest-client.test.js
+```
+
 ## First PowerShell experiment
 
 The original small idea behind this project can also be expressed in PowerShell using Pester. The example at [examples/scripts/rest-query.Tests.ps1](examples/scripts/rest-query.Tests.ps1) describes a REST request with Given/When/Then-style comments, sends it with `Invoke-RestMethod`, and verifies that the response identifies the REST protocol.

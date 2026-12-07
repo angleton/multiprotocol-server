@@ -25,5 +25,9 @@ Once the server is running, it will listen for incoming FIX protocol messages. C
 ## Performance comparisons
 See the [benchmark results and reproduction guide](Rust/benchmarks/README.md).
 
+## JavaScript REST client
+
+See the [JavaScript REST client instructions](Rust/README.md#javascript-rest-client) to exercise the Rust server's HTTP endpoints using Node.js.
+
 ## Contributing
 Contributions are welcome! Please feel free to submit issues or pull requests for enhancements or bug fixes.

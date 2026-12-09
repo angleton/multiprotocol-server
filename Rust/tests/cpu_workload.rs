@@ -3,8 +3,46 @@ use std::time::{Duration, Instant};
 use bdd_rust_multiprotocol_server::workload::{simulate_cpu_load, WorkloadError};
 use sysinfo::{get_current_pid, System};
 
+const MAX_STARTUP_CPU_PERCENT: f32 = 20.0;
+const RESOURCE_WAIT_TIMEOUT_SECS: u64 = 30;
+
+/// CPU measurements below compare against ambient machine activity, so wait
+/// for the system to be quiet enough to measure reliably, as the controlled
+/// workload steps do.
+async fn wait_for_system_resources() {
+    let start = tokio::time::Instant::now();
+
+    loop {
+        let mut system = System::new();
+        system.refresh_cpu();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        system.refresh_cpu();
+
+        let cpu_percent = system.global_cpu_info().cpu_usage();
+
+        if cpu_percent <= MAX_STARTUP_CPU_PERCENT {
+            println!("System resources available: CPU usage is {cpu_percent:.1}%");
+            return;
+        }
+
+        println!(
+            "Waiting for system resource: CPU usage is {cpu_percent:.1}% \
+             (target: <= {MAX_STARTUP_CPU_PERCENT:.1}%)"
+        );
+
+        if start.elapsed().as_secs() >= RESOURCE_WAIT_TIMEOUT_SECS {
+            panic!(
+                "Timed out waiting for system resources: CPU usage remained \
+                 above {MAX_STARTUP_CPU_PERCENT:.1}%"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn cpu_workload_uses_requested_share_and_duration() {
+    wait_for_system_resources().await;
+
     let pid = get_current_pid().expect("current process ID");
     let mut system = System::new();
     assert!(system.refresh_process(pid));

@@ -43,6 +43,19 @@ Once the server is running, it will listen for incoming FIX protocol messages. C
 ## Performance comparisons
 See the [benchmark results and reproduction guide](Rust/benchmarks/README.md).
 
+## Project history
+
+The original `bdd-rust-multiprotocol-server` main branch and its Git history
+were imported into this repository; the current Rust project is in `Rust/`.
+Its six merged pull requests, descriptions, comments, and reviews are
+preserved in the [GitHub API archive](history/bdd-rust-pull-requests.json).
+
+Two unfinished experiments are preserved without merging them into the
+current server: `archive/bdd-rust/console-activity` and
+`archive/bdd-rust/web-protocol-sync-workload`. These are historical source
+branches with the Rust project at the repository root, not branches based on
+the current `Rust/` layout. They require review and adaptation before use.
+
 ## JavaScript REST client
 
 See the [JavaScript REST client instructions](Rust/README.md#javascript-rest-client) to exercise the Rust server's HTTP endpoints using Node.js.
